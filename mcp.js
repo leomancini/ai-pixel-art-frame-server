@@ -10,7 +10,7 @@
 // Auth is OAuth 2.1 with Google as the upstream login. This server is its own
 // authorization server (dynamic client registration, PKCE, token issuance) and
 // bounces the browser to Google to establish identity; issued access tokens are
-// short-lived JWTs signed with the same SESSION_SECRET as the web session. The
+// 30-day JWTs signed with the same SESSION_SECRET as the web session. The
 // set of people allowed in is identical to the website's (admin email + any
 // pre-provisioned user) and per-frame access reuses the `frame_access` grants.
 //
@@ -29,7 +29,7 @@ import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
 import { z } from "zod";
 
-const TOKEN_TTL_SECONDS = 60 * 60; // access-token lifetime; clients refresh past it
+const TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // access-token lifetime (30 days); clients refresh past it
 const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const LOGIN_TX_TTL_MS = 10 * 60 * 1000;
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -297,7 +297,7 @@ export function mountMcp(app, deps) {
     },
 
     async revokeToken(client, request) {
-      // Only refresh tokens are stateful; access tokens are short-lived JWTs.
+      // Only refresh tokens are stateful; access tokens are JWTs that just expire.
       db.prepare("DELETE FROM mcp_refresh_tokens WHERE token_hash = ?").run(sha256(request.token));
     },
   };
