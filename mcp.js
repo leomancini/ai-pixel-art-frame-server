@@ -30,6 +30,10 @@ import crypto from "node:crypto";
 import { z } from "zod";
 
 const TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60; // access-token lifetime (1 year); clients refresh past it
+// A refresh token is swapped for a new one on use, but the old one keeps working
+// for this long. Two refreshes that race (or a response that never arrives)
+// would otherwise leave the client holding a dead token and force a new login.
+const REFRESH_GRACE_MS = 60 * 1000;
 const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const LOGIN_TX_TTL_MS = 10 * 60 * 1000;
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -95,6 +99,10 @@ export function mountMcp(app, deps) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+  // used_at (epoch ms) marks a refresh token that has been swapped already.
+  if (!db.prepare("PRAGMA table_info(mcp_refresh_tokens)").all().some((c) => c.name === "used_at")) {
+    db.exec("ALTER TABLE mcp_refresh_tokens ADD COLUMN used_at INTEGER");
+  }
 
   // Short-lived state held in RAM (only relevant during an in-flight login).
   const pendingLogins = new Map(); // txId -> { clientId, redirectUri, codeChallenge, state, expiresAt }
@@ -279,8 +287,18 @@ export function mountMcp(app, deps) {
       }
       const user = db.prepare("SELECT * FROM users WHERE id = ?").get(row.user_id);
       if (!user) throw new Error("user no longer exists");
-      // Rotate the refresh token.
-      db.prepare("DELETE FROM mcp_refresh_tokens WHERE token_hash = ?").run(row.token_hash);
+      // Rotate the refresh token: the old one stays usable for a short grace
+      // window, then is gone for good.
+      const now = Date.now();
+      db.prepare("DELETE FROM mcp_refresh_tokens WHERE used_at IS NOT NULL AND used_at <= ?").run(
+        now - REFRESH_GRACE_MS
+      );
+      if (row.used_at != null && row.used_at <= now - REFRESH_GRACE_MS) {
+        throw new Error("invalid refresh token");
+      }
+      if (row.used_at == null) {
+        db.prepare("UPDATE mcp_refresh_tokens SET used_at = ? WHERE token_hash = ?").run(now, row.token_hash);
+      }
       return issueTokens(user, client.client_id);
     },
 
